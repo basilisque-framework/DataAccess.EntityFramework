@@ -24,9 +24,12 @@ internal readonly struct DesignTimeDbContextFactoryGeneratorInfo
 
     public ImmutableArray<INamedTypeSymbol> DesignTimeFactories { get; }
 
-    public DesignTimeDbContextFactoryGeneratorInfo(ImmutableArray<INamedTypeSymbol> dbContexts, ImmutableArray<INamedTypeSymbol> designTimeFactories)
+    public IAssemblySymbol Assembly { get; }
+
+    public DesignTimeDbContextFactoryGeneratorInfo(ImmutableArray<INamedTypeSymbol> dbContexts, ImmutableArray<INamedTypeSymbol> designTimeFactories, IAssemblySymbol assembly)
     {
         DbContexts = dbContexts;
         DesignTimeFactories = designTimeFactories;
+        Assembly = assembly;
     }
 }

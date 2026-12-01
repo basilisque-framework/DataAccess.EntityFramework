@@ -16,6 +16,7 @@
 
 using Basilisque.CodeAnalysis.Syntax;
 using Basilisque.DataAccess.EntityFramework.CodeAnalysis.Generators.DesignTimeServicesAttributeGenerator;
+using Basilisque.DataAccess.EntityFramework.CodeAnalysis.Generators.MigrationAssemblyProviderGenerator;
 using Basilisque.DependencyInjection.CodeAnalysis.ExtensionSupport.DependencyInjectionGenerator;
 using System.Collections.Immutable;
 
@@ -53,10 +54,62 @@ internal static class DesignTimeDbContextFactoryGeneratorOutput
         if (baseDesignTimeFactoryFQNames.Length < 1 || dbContexts.Length < 1)
             return;
 
+        var localContexts = MigrationMappingSelector.GetDeclaredMigrationContexts(data.Input.GeneratorInfo.Assembly, context.CancellationToken);
+        var referencedFactories = data.Input.GeneratorInfo.DesignTimeFactories
+            .Where(factory => !factory.IsAbstract && factory.Arity == 0 && !factory.Locations.Any(location => location.IsInSource))
+            .ToImmutableArray();
+        var referencedMigrationContexts = new Dictionary<IAssemblySymbol, HashSet<INamedTypeSymbol>>(SymbolEqualityComparer.Default);
+        var targets = ImmutableArray.CreateBuilder<(INamedTypeSymbol Context, string ClassName)>();
+        foreach (var dbContext in dbContexts)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            if (!localContexts.Contains(dbContext) && baseDesignTimeFactoryFQNames.All(providerFactory =>
+                referencedFactories.Any(factory => handlesContext(factory, providerFactory, dbContext)
+                    && hasMigrations(factory.ContainingAssembly, dbContext))))
+            {
+                continue;
+            }
+
+            var className = $"{dbContext.Name}DesignTimeFactory";
+            if (referencedFactories.Any(factory => factory.Name == className
+                && factory.ContainingNamespace.ToDisplayString() == dbContext.ContainingNamespace.ToDisplayString()))
+            {
+                className = $"{dbContext.Name}MigrationDesignTimeFactory";
+            }
+
+            targets.Add((dbContext, className));
+        }
+
         if (baseDesignTimeFactoryFQNames.Length > 1)
-            outputMultipleProviders(registrationOptions, dbContexts, baseDesignTimeFactoryFQNames, data.Input.BuildProperties);
+            outputMultipleProviders(registrationOptions, targets.ToImmutable(), baseDesignTimeFactoryFQNames, data.Input.BuildProperties);
         else
-            outputSingleProvider(registrationOptions, dbContexts, baseDesignTimeFactoryFQNames[0], data.Input.BuildProperties);
+            outputSingleProvider(registrationOptions, targets.ToImmutable(), baseDesignTimeFactoryFQNames[0], data.Input.BuildProperties);
+
+        bool hasMigrations(IAssemblySymbol assembly, INamedTypeSymbol dbContext)
+        {
+            if (!referencedMigrationContexts.TryGetValue(assembly, out var contexts))
+            {
+                contexts = MigrationMappingSelector.GetDeclaredMigrationContexts(assembly, context.CancellationToken);
+                referencedMigrationContexts.Add(assembly, contexts);
+            }
+
+            return contexts.Contains(dbContext);
+        }
+    }
+
+    private static bool handlesContext(INamedTypeSymbol factory, string providerFactory, INamedTypeSymbol dbContext)
+    {
+        for (var baseType = factory.BaseType; baseType is not null; baseType = baseType.BaseType)
+        {
+            if (baseType.Arity == 1
+                && SymbolEqualityComparer.Default.Equals(baseType.TypeArguments[0], dbContext)
+                && baseType.ToDisplayString(_baseDesignTimeFactorySymbolDisplayFormat) == providerFactory)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static ImmutableArray<string> getActiveDesignTimeFactories(ImmutableArray<INamedTypeSymbol> designTimeFactories, string[]? designTimeDbContextFactories)
@@ -69,9 +122,9 @@ internal static class DesignTimeDbContextFactoryGeneratorOutput
         return [.. baseDesignTimeFactoryFQName.Where(f => designTimeDbContextFactories.Contains(f)).OrderBy(s => s)];
     }
 
-    private static void outputSingleProvider(RegistrationOptions registrationOptions, ImmutableArray<INamedTypeSymbol> dbContexts, string baseDesignTimeFactoryFQName, BuildPropertyInfo buildProperties)
+    private static void outputSingleProvider(RegistrationOptions registrationOptions, ImmutableArray<(INamedTypeSymbol Context, string ClassName)> targets, string baseDesignTimeFactoryFQName, BuildPropertyInfo buildProperties)
     {
-        outputProvider(registrationOptions, dbContexts, (fullQualifiedDbContextName, classInfo) =>
+        outputProvider(registrationOptions, targets, (fullQualifiedDbContextName, classInfo) =>
         {
             classInfo.BaseClass = $"{baseDesignTimeFactoryFQName}<{fullQualifiedDbContextName}>";
 
@@ -79,9 +132,9 @@ internal static class DesignTimeDbContextFactoryGeneratorOutput
         });
     }
 
-    private static void outputMultipleProviders(RegistrationOptions registrationOptions, ImmutableArray<INamedTypeSymbol> dbContexts, ImmutableArray<string> baseDesignTimeFactoryFQNames, BuildPropertyInfo buildProperties)
+    private static void outputMultipleProviders(RegistrationOptions registrationOptions, ImmutableArray<(INamedTypeSymbol Context, string ClassName)> targets, ImmutableArray<string> baseDesignTimeFactoryFQNames, BuildPropertyInfo buildProperties)
     {
-        outputProvider(registrationOptions, dbContexts, (fullQualifiedDbContextName, classInfo) =>
+        outputProvider(registrationOptions, targets, (fullQualifiedDbContextName, classInfo) =>
         {
             classInfo.BaseClass = $"global::Basilisque.DataAccess.EntityFramework.Base.Design.BaseDesignTimeDbContextFactory<{fullQualifiedDbContextName}>";
 
@@ -132,21 +185,20 @@ internal static class DesignTimeDbContextFactoryGeneratorOutput
         classInfo.Methods.Add(m);
     }
 
-    private static void outputProvider(RegistrationOptions registrationOptions, ImmutableArray<INamedTypeSymbol> dbContexts, Action<string, ClassInfo> classConfiguration)
+    private static void outputProvider(RegistrationOptions registrationOptions, ImmutableArray<(INamedTypeSymbol Context, string ClassName)> targets, Action<string, ClassInfo> classConfiguration)
     {
-        foreach (var dbContextSymbol in dbContexts)
+        foreach (var (dbContextSymbol, className) in targets)
         {
             var fullQualifiedName = dbContextSymbol.ToDisplayString(_fullyQualifiedFormatWithoutGlobalNamespace);
 
-            var className = dbContextSymbol.Name;
             var namespaceName = dbContextSymbol.ContainingNamespace.ToDisplayString();
 
-            var compilationName = $"{fullQualifiedName}DesignTimeFactory";
+            var compilationName = $"{fullQualifiedName}{className.Substring(dbContextSymbol.Name.Length)}";
 
             var ci = registrationOptions.CreateCompilationInfo(compilationName, namespaceName);
             ci.EnableNullableContext = true;
 
-            ci.AddNewClassInfo($"{className}DesignTimeFactory", AccessModifier.Public, cl =>
+            ci.AddNewClassInfo(className, AccessModifier.Public, cl =>
             {
                 cl.IsPartial = true;
                 cl.InheritXmlDoc = true;

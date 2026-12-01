@@ -35,7 +35,7 @@ internal static class DesignTimeDbContextFactoryGeneratorSelectors
         var dbContextsToGenerate = typeCollector?.GetDbContextImplementations() ?? [];
         var designTimeFactoriesToGenerate = typeCollector?.GetDbContextDesignTimeFactories() ?? [];
 
-        return new DesignTimeDbContextFactoryGeneratorInfo(dbContextsToGenerate, designTimeFactoriesToGenerate);
+        return new DesignTimeDbContextFactoryGeneratorInfo(dbContextsToGenerate, designTimeFactoriesToGenerate, compilation.Assembly);
     }
 
     private static BaseDbContextImplementationsCollector? createTypeCollector(Compilation compilation, CancellationToken cancellationToken)

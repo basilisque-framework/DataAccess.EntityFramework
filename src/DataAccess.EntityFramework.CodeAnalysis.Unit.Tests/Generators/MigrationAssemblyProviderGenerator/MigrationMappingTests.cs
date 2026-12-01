@@ -1,4 +1,20 @@
-﻿using Basilisque.DataAccess.EntityFramework.Base.Model;
+﻿/*
+   Copyright 2026 Alexander Stärk
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+using Basilisque.DataAccess.EntityFramework.Base.Model;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -105,14 +121,46 @@ public sealed class MigrationMappingTests
         await Assert.That(factory.Contains("typeof(OtherContextDesignTimeFactory).Assembly", StringComparison.Ordinal)).IsTrue();
     }
 
+    [Test]
+    [Arguments("SQLite", true, false, false)]
+    [Arguments("SQLite", false, false, true)]
+    [Arguments("SqlServer", true, false, true)]
+    [Arguments("SQLite", true, true, true)]
+    public async Task Generate_ShouldKeepBootstrapFactories_UnlessReferencedProviderOwnsTheirMigrations(
+        string referencedProvider, bool referencedSnapshot, bool localOwnership, bool expectOwnedFactory)
+    {
+        var referencedFactory = $$"""
+            namespace MappingTest;
+            public sealed class OwnedContextDesignTimeFactory
+                : Basilisque.DataAccess.EntityFramework.{{referencedProvider}}.Design.{{referencedProvider}}BaseDesignTimeDbContextFactory<OwnedContext>
+            {
+            }
+            """;
+        var reference = createContextReference(ContextSource, referencedFactory, referencedSnapshot ? SnapshotSource : "");
+        var marker = localOwnership ? """
+            namespace MappingTest;
+            [Microsoft.EntityFrameworkCore.Infrastructure.DbContext(typeof(OwnedContext))]
+            internal sealed class MigrationContextMarker { }
+            """ : "";
+        var compilation = createCompilation(marker).AddReferences(reference);
+
+        var result = runGenerator(compilation);
+
+        var generated = result.Results.Single().GeneratedSources;
+        await Assert.That(generated.Any(source => source.HintName.Contains("OwnedContextMigrationDesignTimeFactory", StringComparison.Ordinal)))
+            .IsEqualTo(expectOwnedFactory);
+        await Assert.That(generated.Any(source => source.HintName.Contains("OwnedContextDesignTimeFactory", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(generated.Any(source => source.HintName.Contains("OtherContextDesignTimeFactory", StringComparison.Ordinal))).IsTrue();
+    }
+
     private CSharpCompilation createCompilation(params string[] sources) => CSharpCompilation.Create(
         "MappingAssembly", sources.Select(source => CSharpSyntaxTree.ParseText(source, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview))),
         _references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
-    private MetadataReference createContextReference(string source)
+    private MetadataReference createContextReference(params string[] sources)
     {
         using var stream = new MemoryStream();
-        var result = createCompilation(source).WithAssemblyName("ContextAssembly").Emit(stream);
+        var result = createCompilation(sources).WithAssemblyName("ContextAssembly").Emit(stream);
         if (!result.Success)
             throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
         return MetadataReference.CreateFromImage(stream.ToArray());

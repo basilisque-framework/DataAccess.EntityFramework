@@ -1,4 +1,5 @@
 ﻿using Basilisque.DataAccess.EntityFramework.CodeAnalysis.Generators.DesignTimeDbContextFactoryGenerator;
+using System.Threading;
 
 namespace Basilisque.DataAccess.EntityFramework.CodeAnalysis.Generators.MigrationAssemblyProviderGenerator;
 
@@ -19,21 +20,7 @@ internal static class MigrationMappingSelector
         collector.VisitNamespace(compilation.GlobalNamespace);
         var candidates = collector.GetDbContextImplementations();
 
-        // Only metadata physically declared in this assembly establishes migration ownership.
-        var contexts = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var type in getTypes(compilation.Assembly.GlobalNamespace))
-        {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            foreach (var attribute in type.GetAttributes())
-            {
-                if (attribute.AttributeClass?.ToDisplayString() == "Microsoft.EntityFrameworkCore.Infrastructure.DbContextAttribute"
-                    && attribute.ConstructorArguments.Length == 1
-                    && attribute.ConstructorArguments[0].Value is INamedTypeSymbol mappedContext)
-                {
-                    contexts.Add(mappedContext);
-                }
-            }
-        }
+        var contexts = GetDeclaredMigrationContexts(compilation.Assembly, context.CancellationToken);
         if (contexts.Count == 0)
         {
             foreach (var candidate in candidates.Where(item => item.Locations.Any(location => location.IsInSource)))
@@ -56,6 +43,26 @@ internal static class MigrationMappingSelector
         }
 
         return string.Join("\r\n", lines);
+    }
+
+    internal static HashSet<INamedTypeSymbol> GetDeclaredMigrationContexts(IAssemblySymbol assembly, CancellationToken cancellationToken)
+    {
+        var contexts = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var type in getTypes(assembly.GlobalNamespace))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var attribute in type.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() == "Microsoft.EntityFrameworkCore.Infrastructure.DbContextAttribute"
+                    && attribute.ConstructorArguments.Length == 1
+                    && attribute.ConstructorArguments[0].Value is INamedTypeSymbol mappedContext)
+                {
+                    contexts.Add(mappedContext);
+                }
+            }
+        }
+
+        return contexts;
     }
 
     private static IEnumerable<INamedTypeSymbol> getTypes(INamespaceSymbol ns)
